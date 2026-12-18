@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Unity Store
+GenericName=Software Store
+Comment=Install software from Snap, Flatpak and your distro's packages
+Exec=unity-store %F
+Icon=unity-store
+MimeType=application/vnd.debian.binary-package;application/x-rpm;application/x-flatpak;application/vnd.flatpak.ref;application/vnd.flatpak.repo;application/x-snap;
+Terminal=false
+Categories=PackageManager;System;Settings;
+Keywords=software;store;install;packages;snap;flatpak;apt;pacman;dnf;zypper;gentoo;
+StartupNotify=true
+StartupWMClass=unity-store
