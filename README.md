@@ -63,7 +63,7 @@ Built for Ubuntu Unity and GTK 3 desktops:
     forward), View (all software, installed, history, toggle sidebar), Help
     (about).
   - On any other GTK desktop (GNOME, XFCE, KDE, MATE, ...), or when no
-    registrar is present, an in-window menu button appears in the headerbar.
+    registrar is present, an in-window menu button appears in the toolbar.
     `--local-menu` forces this button on Unity/Lomiri too.
 - **Installs from Snap, Flatpak and native distro packages**
   - Native backend picked from `/etc/os-release` and available tools:

@@ -426,29 +426,13 @@ class StoreWindow(Gtk.ApplicationWindow):
         self.render_current()
 
     # ------------------------------------------------------------------
-    # Chrome: headerbar, toolbar, sidebar, statusbar
+    # Chrome: toolbar, sidebar, statusbar
     # ------------------------------------------------------------------
 
     def _build_ui(self):
-        header = Gtk.HeaderBar()
-        header.set_show_close_button(True)
-        header.set_title("Unity Store")
-        header.set_subtitle("All Software")
-        header.get_style_context().add_class("unity-headerbar")
-        self.header = header
-        title_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        title_box.set_valign(Gtk.Align.CENTER)
-        logo = load_pixbuf("unity-store.png", 18)
-        if logo is not None:
-            title_box.pack_start(Gtk.Image.new_from_pixbuf(logo), False, False, 0)
-        title = Gtk.Label(label="Unity Store")
-        title.get_style_context().add_class("app-title")
-        title_box.pack_start(title, False, False, 0)
-        header.set_custom_title(title_box)
         self.menu_button = build_menu_button()
         self.menu_button.set_valign(Gtk.Align.CENTER)
-        header.pack_end(self.menu_button)
-        self.set_titlebar(header)
+        self.menu_button.set_margin_end(6)
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.add(root)
@@ -572,6 +556,7 @@ class StoreWindow(Gtk.ApplicationWindow):
         self.search_entry.set_margin_end(8)
         self.search_entry.connect("changed", self._on_search_changed)
         self.search_entry.connect("activate", self._on_search_activate)
+        toolbar.pack_end(self.menu_button, False, False, 0)
         toolbar.pack_end(self.search_entry, False, False, 0)
         return toolbar
 
@@ -718,21 +703,6 @@ class StoreWindow(Gtk.ApplicationWindow):
 
     def _sync_chrome(self):
         mode = self.view[0]
-        subtitle = {
-            "all": "All Software",
-            "section": str(self.view[1]).replace("-", " ").title()
-            if mode == "section" else "",
-            "category": str(self.view[1]) if mode == "category" else "",
-            "search": "Search: {}".format(self.view[1])
-            if mode == "search" else "",
-            "installed": "Installed Software",
-            "history": "History",
-            "details": self.view[1].name if mode == "details" else "",
-        }.get(mode, "All Software")
-        try:
-            self.header.set_subtitle(subtitle)
-        except Exception:
-            pass
         all_active = mode in ("all", "section", "category", "search", "details")
         for button, active in (
             (self.btn_all, all_active),

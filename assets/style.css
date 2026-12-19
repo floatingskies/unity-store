@@ -11,16 +11,6 @@ window {
   font-family: inherit;
 }
 
-/* ---- Let the theme draw the headerbar ------------------------------ */
-
-headerbar.unity-headerbar {
-  padding: 2px 6px;
-}
-
-.app-title {
-  font-weight: bold;
-}
-
 /* ---- Classic toolbar, tinted with the active GTK theme ------------- */
 
 .toolbar {
