@@ -13,6 +13,7 @@ from .backends import (
     detect_backends,
 )
 from .catalog import build_catalog
+from .desktops import app_comment_for, app_name_for, icon_names_for
 from .models import (
     CATEGORIES,
     FILE_EXTENSIONS,
@@ -450,6 +451,35 @@ class Store:
         except OSError as exc:
             return CommandResult(False, "", str(exc))
         return CommandResult(True, "")
+
+    # ------------------------------------------------------------------
+    # Desktop integration helpers (real names and icons)
+    # ------------------------------------------------------------------
+
+    def _desktop_ids(
+        self, pkg: Package, source: Optional[str] = None
+    ) -> Tuple[str, str, str]:
+        source = source or self.preferred_source(pkg)
+        package_id = pkg.sources.get(source, "") if source else ""
+        return source, package_id, pkg.launch or package_id
+
+    def icon_names(self, pkg: Package, source: Optional[str] = None) -> List[str]:
+        source, package_id, launch = self._desktop_ids(pkg, source)
+        return icon_names_for(
+            icon=pkg.icon,
+            source=source,
+            package_id=package_id,
+            name=pkg.name,
+            launch=launch,
+        )
+
+    def display_name(self, pkg: Package, source: Optional[str] = None) -> str:
+        source, package_id, launch = self._desktop_ids(pkg, source)
+        return app_name_for(pkg.name, source, package_id, launch)
+
+    def display_comment(self, pkg: Package, source: Optional[str] = None) -> str:
+        source, package_id, launch = self._desktop_ids(pkg, source)
+        return app_comment_for(pkg.summary, source, package_id, pkg.name, launch)
 
     # ------------------------------------------------------------------
     # Presentation helpers

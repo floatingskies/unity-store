@@ -22,10 +22,17 @@ Built for Ubuntu Unity and GTK 3 desktops:
 - **Nostalgic Ubuntu Software Center layout**
   - Category sidebar with the 14 classic categories.
   - "What's New", "Turn On Recommendations" and "Top Rated" panels.
-  - Package cards with icon, name, category, summary, star rating and votes.
-  - Details page with description, source choice, version and Install / Remove
-    actions.
-  - Installed view with a fast searchable table of every installed package.
+  - 184 curated apps, including games, emulators, office suites, graphics
+    editors, game engines, photo tools, messengers and system utilities.
+  - Package cards with icon, name, category, summary, star rating, votes and
+    a New badge.
+  - Section headers show the app count. Category and section lists can be
+    sorted by popularity, rating or name. The details page shows
+    "More in <category>" with related apps, plus description, source choice,
+    version and Install / Remove actions.
+  - Installed view with a fast searchable table of every installed package,
+    real application icons and names, and a live filter box that updates the
+    item count.
   - History view that records installs, removals and failed actions.
   - Live search across the built-in catalog and every available package source.
 - **Uses your GTK 3 theme and icon theme**
@@ -35,17 +42,23 @@ Built for Ubuntu Unity and GTK 3 desktops:
   - Window controls, buttons, entries, the Install button
     (`suggested-action`), the Remove button (`destructive-action`) and trees
     are drawn by your theme.
-  - Package icons, toolbar icons and menu icons come from the active icon
-    theme, with fallbacks for missing icons and coloured letter tiles for
-    packages with no icon.
+  - Package icons, toolbar icons, category icons, rating stars and menu
+    icons are real icons from the active icon theme (and from the Flatpak
+    and Snap icon exports). Unity Store reads installed `.desktop` entries
+    to show the real application name, icon and summary for APT, Pacman,
+    DNF, Zypper, Portage, Flatpak and Snap packages. Packages without any
+    installed app icon use the theme's generic package icon.
   - The window re-renders when the desktop changes the GTK theme or icon
     theme.
 - **Global menu support for Unity 7 and Lomiri**
-  - The same menu description builds a `Gio.Menu` (for `appmenu-gtk` modules)
-    and a real `com.canonical.dbusmenu` object on the session bus.
+  - The same menu description builds a `Gio.Menu` with theme icons (for
+    `appmenu-gtk` modules) and a real `com.canonical.dbusmenu` object on the
+    session bus.
+  - The GMenu menubar is attached before the window maps, so Unity 7 and
+    Lomiri show the menu immediately.
   - On launch it registers the window with `com.canonical.AppMenu.Registrar`
     (Unity 7) or `com.lomiri.AppMenu.Registrar` (Lomiri), using the X11 window
-    id.
+    id, and unregisters it cleanly on exit.
   - Menus: File (install package file, refresh, quit), Edit (find, back,
     forward), View (all software, installed, history, toggle sidebar), Help
     (about).
@@ -185,6 +198,7 @@ unity_store/
   app.py                     GTK 3 window, views, workers, dialogs
   backends.py                Snap, Flatpak, APT, Pacman, DNF, Zypper, Portage
   catalog.py                 curated catalog with per-source package ids
+  desktops.py                .desktop entry index, real names and app icons
   globalmenu.py              Gio.Menu + com.canonical.dbusmenu + registrar
   models.py                  Package, InstalledRecord, categories, sources
   state.py                   JSON history and preferences (~/.config/unity-store)
@@ -205,8 +219,9 @@ tests/                       unit tests
   approval through the system polkit agent (`pkexec`).
 - Flatpak installs use the user installation when a user Flathub remote is
   present; otherwise they use the system installation.
-- App icons on cards come from the active icon theme by name. When a themed
-  icon is missing, Unity Store draws a small coloured tile with the app's
-  initial, so no card ever shows a broken image.
+- App icons on cards and in the Installed view come from the active icon
+  theme, Flatpak and Snap icon exports, or the package's `.desktop` entry.
+  When no application icon exists on the system, Unity Store shows the
+  theme's generic package icon, so no card ever shows a broken image.
 - The catalog ships common apps; live search asks the backend package caches
   and repositories for anything else.

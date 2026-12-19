@@ -30,29 +30,43 @@ MENU_SPEC: List[Dict[str, Any]] = [
                 "label": "Install Package File…",
                 "action": "app.install-package-file",
                 "accel": "<Control>o",
+                "icon": "document-open-symbolic",
             },
             {
                 "label": "Refresh Sources",
                 "action": "app.refresh",
                 "accel": "F5",
+                "icon": "view-refresh-symbolic",
             },
             {"type": "separator"},
-            {"label": "Quit", "action": "app.quit", "accel": "<Control>q"},
+            {
+                "label": "Quit",
+                "action": "app.quit",
+                "accel": "<Control>q",
+                "icon": "application-exit-symbolic",
+            },
         ],
     },
     {
         "label": "Edit",
         "children": [
-            {"label": "Find…", "action": "app.find", "accel": "<Control>f"},
+            {
+                "label": "Find…",
+                "action": "app.find",
+                "accel": "<Control>f",
+                "icon": "edit-find-symbolic",
+            },
             {
                 "label": "Back",
                 "action": "app.back",
                 "accel": "<Alt>Left",
+                "icon": "go-previous-symbolic",
             },
             {
                 "label": "Forward",
                 "action": "app.forward",
                 "accel": "<Alt>Right",
+                "icon": "go-next-symbolic",
             },
         ],
     },
@@ -63,29 +77,38 @@ MENU_SPEC: List[Dict[str, Any]] = [
                 "label": "All Software",
                 "action": "app.view-all",
                 "accel": "<Control>1",
+                "icon": "view-grid-symbolic",
             },
             {
                 "label": "Installed",
                 "action": "app.view-installed",
                 "accel": "<Control>2",
+                "icon": "computer-symbolic",
             },
             {
                 "label": "History",
                 "action": "app.view-history",
                 "accel": "<Control>3",
+                "icon": "document-open-recent-symbolic",
             },
             {"type": "separator"},
             {
                 "label": "Toggle Sidebar",
                 "action": "app.toggle-sidebar",
                 "accel": "F9",
+                "icon": "view-sidebar-symbolic",
             },
         ],
     },
     {
         "label": "Help",
         "children": [
-            {"label": "About Unity Store", "action": "app.about", "accel": "F1"},
+            {
+                "label": "About Unity Store",
+                "action": "app.about",
+                "accel": "F1",
+                "icon": "help-about-symbolic",
+            },
         ],
     },
 ]
@@ -123,6 +146,12 @@ def build_gio_menu(spec: Optional[List[Dict[str, Any]]] = None) -> Gio.Menu:
             accel = child.get("accel")
             if accel:
                 item.set_attribute_value("accel", GLib.Variant("s", accel))
+            icon = child.get("icon")
+            if icon:
+                try:
+                    item.set_icon(Gio.ThemedIcon.new(icon))
+                except Exception:
+                    pass
             section.append_item(item)
         menu.append_submenu(top.get("label", ""), section)
     return menu
@@ -434,15 +463,21 @@ def name_has_owner(connection, name: str) -> bool:
         return False
 
 
-def detect_menu_host(connection=None, env: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+def is_unity_desktop(env: Optional[Dict[str, str]] = None) -> bool:
     env = env if env is not None else os.environ
     desktop = " ".join(
         [
             env.get("XDG_CURRENT_DESKTOP", ""),
             env.get("DESKTOP_SESSION", ""),
+            env.get("XDG_SESSION_DESKTOP", ""),
         ]
     ).lower()
-    unity_env = any(word in desktop for word in ("unity", "lomiri", "ayatana"))
+    return any(word in desktop for word in ("unity", "lomiri", "ayatana"))
+
+
+def detect_menu_host(connection=None, env: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+    env = env if env is not None else os.environ
+    unity_env = is_unity_desktop(env)
     if connection is None:
         connection = session_bus()
     registrar = None
@@ -450,11 +485,31 @@ def detect_menu_host(connection=None, env: Optional[Dict[str, str]] = None) -> D
         if name_has_owner(connection, candidate):
             registrar = candidate
             break
+    has_bus = connection is not None
     return {
         "unity_env": unity_env,
         "registrar": registrar,
-        "host": bool(unity_env or registrar),
+        "bus": has_bus,
+        "host": bool((unity_env or registrar) and has_bus),
     }
+
+
+def set_app_menubar(app, spec: Optional[List[Dict[str, Any]]] = None) -> bool:
+    """Attach the GMenu menubar once so appmenu-gtk-module can export it."""
+    try:
+        if app.__dict__.get("_unity_store_menubar_set"):
+            return True
+    except Exception:
+        pass
+    try:
+        app.set_menubar(build_gio_menu(spec))
+    except Exception:
+        return False
+    try:
+        app.__dict__["_unity_store_menubar_set"] = True
+    except Exception:
+        pass
+    return True
 
 
 def window_xid(window) -> int:
@@ -490,12 +545,13 @@ class GlobalMenuHandle:
 
     def unregister(self) -> None:
         if self.connection is not None and self.xid and self.registrar:
+            interface = self.registrar
             for path in REGISTRAR_PATHS:
                 try:
                     self.connection.call_sync(
                         self.registrar,
                         path,
-                        "com.canonical.AppMenu.Registrar",
+                        interface,
                         "UnregisterWindow",
                         GLib.Variant("(u)", (self.xid,)),
                         None,
@@ -529,19 +585,18 @@ def install_global_menu(
     handle = GlobalMenuHandle()
     connection = session_bus()
     host = detect_menu_host(connection)
+    if not host.get("bus", True):
+        host = dict(host)
+        host["host"] = False
     handle.info["unity_env"] = host["unity_env"]
     handle.info["registrar"] = host["registrar"]
-
-    gio_menu = build_gio_menu(spec)
 
     # Unity7 and Lomiri both ship an appmenu-gtk module that reads the
     # GtkApplication menubar. Set it only when we are on such a desktop, so
     # other GTK desktops keep the compact in-window menu button instead.
-    if host["unity_env"]:
-        try:
-            app.set_menubar(gio_menu)
-        except Exception as exc:
-            handle.info["error"] = str(exc)
+    if host["unity_env"] and host["host"]:
+        if not set_app_menubar(app, spec):
+            handle.info["error"] = "Could not set the application menubar."
 
     # Direct dbusmenu export works with Unity7 and Lomiri even when no
     # appmenu-gtk module is loaded.
@@ -572,7 +627,7 @@ def install_global_menu(
                         connection.call_sync(
                             host["registrar"],
                             path,
-                            "com.canonical.AppMenu.Registrar",
+                            host["registrar"],
                             "RegisterWindow",
                             GLib.Variant("(uo)", (xid, MENU_OBJECT_PATH)),
                             None,
@@ -592,7 +647,7 @@ def install_global_menu(
                     handle.info["error"] = last_error
         elif logger:
             logger("No X11 window id; using the local menu button.")
-    elif host["unity_env"]:
+    elif host["unity_env"] and host["host"]:
         # appmenu-gtk module may still consume the GtkApplication menubar.
         handle.info["active"] = True
         handle.info["mode"] = "menubar"

@@ -7,6 +7,7 @@ import subprocess
 from collections import OrderedDict
 from typing import Callable, Dict, Iterable, List, Optional
 
+from .desktops import desktop_entry_for
 from .models import (
     CATEGORIES,
     FILE_EXTENSIONS,
@@ -229,7 +230,17 @@ class Backend:
     ) -> Optional[List[str]]:
         exe = launch or package_id
         found = which(exe)
-        return [found] if found else None
+        if found:
+            return [found]
+        entry = desktop_entry_for(
+            self.kind, package_id, package_id, launch or package_id
+        )
+        if entry is not None:
+            if which("gtk-launch"):
+                return ["gtk-launch", entry.desktop_id]
+            if which("gio") and os.path.exists(entry.path):
+                return ["gio", "launch", entry.path]
+        return None
 
 
 # ---------------------------------------------------------------------------

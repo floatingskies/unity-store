@@ -15,11 +15,14 @@ gi.require_version("Pango", "1.0")
 from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango  # noqa: E402
 
 from . import APP_ID, PROGRAM_NAME, __version__  # noqa: E402
+from .desktops import GENERIC_PACKAGE_ICONS, icon_search_paths  # noqa: E402
 from .globalmenu import (  # noqa: E402
     MENU_SPEC,
     accels_from_spec,
     build_menu_button,
     install_global_menu,
+    is_unity_desktop,
+    set_app_menubar,
 )
 from .models import (  # noqa: E402
     CATEGORIES,
@@ -27,6 +30,7 @@ from .models import (  # noqa: E402
     SOURCE_SHORT,
     Package,
     format_votes,
+    star_rating,
     stars_markup,
 )
 from .store import Store  # noqa: E402
@@ -72,102 +76,207 @@ def make_icon_image(*names: str, size=Gtk.IconSize.LARGE_TOOLBAR) -> Gtk.Image:
     return Gtk.Image.new_from_icon_name(pick_icon_name(*names), size)
 
 
-def _parse_hex_color(tint: str) -> Tuple[float, float, float]:
-    text = (tint or "#e9a23b").lstrip("#")
-    if len(text) == 3:
-        text = "".join(ch * 2 for ch in text)
-    if len(text) != 6:
-        text = "e9a23b"
-    try:
-        return (
-            int(text[0:2], 16) / 255.0,
-            int(text[2:4], 16) / 255.0,
-            int(text[4:6], 16) / 255.0,
-        )
-    except ValueError:
-        return (0.91, 0.63, 0.23)
-
-
 # ---------------------------------------------------------------------------
 # Widgets
 # ---------------------------------------------------------------------------
 
 
-class TileIcon(Gtk.Box):
-    """A coloured rounded tile with the app glyph, used when no theme icon."""
+# Real themed icons for the sidebar categories.
+CATEGORY_ICONS = {
+    "Accessories": ("applications-utilities", "applications-accessories"),
+    "Books & Magazines": ("applications-ebooks", "x-office-document"),
+    "Developer Tools": ("applications-development", "applications-engineering"),
+    "Education": ("applications-science", "applications-education"),
+    "Fonts": ("preferences-desktop-font", "font-x-generic"),
+    "Games": ("applications-games", "input-gaming"),
+    "Graphics": ("applications-graphics", "applications-multimedia"),
+    "Internet": ("applications-internet", "web-browser"),
+    "Office": ("applications-office", "x-office-calendar"),
+    "Science & Engineering": ("applications-engineering", "applications-science"),
+    "Sound & Video": ("applications-multimedia", "audio-x-generic"),
+    "System": ("applications-system", "preferences-system"),
+    "Themes & Tweaks": ("preferences-desktop-theme", "applications-graphics"),
+    "Universal Access": (
+        "preferences-desktop-accessibility", "accessibility", "applications-other",
+    ),
+}
 
-    def __init__(self, glyph: str, tint: str, size: int = 48):
-        super().__init__(orientation=Gtk.Orientation.VERTICAL)
-        self.set_size_request(size, size)
-        self.set_halign(Gtk.Align.CENTER)
-        self.set_valign(Gtk.Align.CENTER)
-        self.set_valign(Gtk.Align.START)
-        glyph = (glyph or "?").strip() or "?"
-        if len(glyph) > 3:
-            glyph = glyph[:3]
-        radius = max(5, int(size * 0.18))
-        font_px = int(size * (0.34 if len(glyph) >= 3 else 0.44))
-        provider = Gtk.CssProvider()
-        css = (
-            ".tile-icon-{size} {{"
-            "  background-image: none;"
-            "  background-color: {tint};"
-            "  border-radius: {radius}px;"
-            "  border: 1px solid rgba(0,0,0,0.22);"
-            "}}"
-            ".tile-glyph-{size} {{"
-            "  color: #ffffff;"
-            "  font-weight: bold;"
-            "  font-size: {font_px}px;"
-            "  text-shadow: 0 1px rgba(0,0,0,0.28);"
-            "}}"
-        ).format(size=size, tint=tint or "#e9a23b", radius=radius, font_px=font_px)
+_ICON_CHECK_CACHE: Dict[str, bool] = {}
+_ICON_PIXBUF_CACHE: Dict[Tuple[str, int, str], Optional[GdkPixbuf.Pixbuf]] = {}
+
+
+def _current_icon_theme_name() -> str:
+    try:
+        settings = Gtk.Settings.get_default()
+        if settings is not None:
+            return str(settings.get_property("gtk-icon-theme-name") or "")
+    except Exception:
+        pass
+    return ""
+
+
+def clear_icon_caches() -> None:
+    _ICON_CHECK_CACHE.clear()
+    _ICON_PIXBUF_CACHE.clear()
+
+
+def install_icon_search_paths() -> None:
+    """Tell the icon theme about Flatpak and Snap icon directories."""
+    try:
+        theme = Gtk.IconTheme.get_default()
+    except Exception:
+        return
+    if theme is None:
+        return
+    for path in icon_search_paths():
         try:
-            provider.load_from_data(css.encode("utf-8"))
+            theme.append_search_path(path)
         except Exception:
             pass
-        ctx = self.get_style_context()
-        ctx.add_class("tile-icon-{}".format(size))
-        ctx.add_provider(provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
-        label = Gtk.Label(label=glyph)
-        label.get_style_context().add_class("tile-glyph-{}".format(size))
-        label.get_style_context().add_provider(
-            provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
-        )
-        label.set_halign(Gtk.Align.CENTER)
-        label.set_valign(Gtk.Align.CENTER)
-        self.pack_start(label, True, True, 0)
 
 
-def make_package_icon(pkg: Package, size: int = 48) -> Gtk.Widget:
-    if pkg.icon:
-        try:
+def theme_has_icon(name: str) -> bool:
+    if not name:
+        return False
+    key = "{}|{}".format(_current_icon_theme_name(), name)
+    cached = _ICON_CHECK_CACHE.get(key)
+    if cached is not None:
+        return cached
+    try:
+        theme = Gtk.IconTheme.get_default()
+        found = bool(theme is not None and theme.has_icon(name))
+    except Exception:
+        found = False
+    _ICON_CHECK_CACHE[key] = found
+    return found
+
+
+def pick_icon_name(*names: str) -> str:
+    """Return the first icon name that exists in the active icon theme."""
+    for name in names:
+        if name and theme_has_icon(name):
+            return name
+    for name in names:
+        if name:
+            return name
+    return "image-missing"
+
+
+def pick_optional_icon_name(*names: str) -> str:
+    """Return the first icon name that exists, or an empty string."""
+    for name in names:
+        if name and theme_has_icon(name):
+            return name
+    return ""
+
+
+def make_icon_image(*names: str, size=Gtk.IconSize.LARGE_TOOLBAR) -> Gtk.Image:
+    return Gtk.Image.new_from_icon_name(pick_icon_name(*names), size)
+
+
+def load_icon_pixbuf(name: str, size: int) -> Optional[GdkPixbuf.Pixbuf]:
+    """Load one icon from the theme (or an absolute path), with a cache."""
+    if not name:
+        return None
+    key = (name, size, _current_icon_theme_name())
+    if key in _ICON_PIXBUF_CACHE:
+        return _ICON_PIXBUF_CACHE[key]
+    pixbuf: Optional[GdkPixbuf.Pixbuf] = None
+    try:
+        if os.path.isabs(name) and os.path.exists(name):
+            pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_size(name, size, size)
+        else:
             theme = Gtk.IconTheme.get_default()
-            if theme is not None and theme.has_icon(pkg.icon):
+            if theme is not None and theme.has_icon(name):
                 pixbuf = theme.load_icon(
-                    pkg.icon, size, Gtk.IconLookupFlags.FORCE_SIZE
+                    name, size, Gtk.IconLookupFlags.FORCE_SIZE
                 )
-                if pixbuf is not None:
-                    if pixbuf.get_width() != size or pixbuf.get_height() != size:
-                        pixbuf = pixbuf.scale_simple(
-                            size, size, GdkPixbuf.InterpType.BILINEAR
-                        )
-                    image = Gtk.Image.new_from_pixbuf(pixbuf)
-                    image.set_halign(Gtk.Align.CENTER)
-                    image.set_valign(Gtk.Align.START)
-                    return image
+                if pixbuf is not None and (
+                    pixbuf.get_width() != size or pixbuf.get_height() != size
+                ):
+                    pixbuf = pixbuf.scale_simple(
+                        size, size, GdkPixbuf.InterpType.BILINEAR
+                    )
+    except Exception:
+        pixbuf = None
+    _ICON_PIXBUF_CACHE[key] = pixbuf
+    return pixbuf
+
+
+def make_icon_pixbuf(
+    icon_names: List[str], size: int
+) -> Optional[GdkPixbuf.Pixbuf]:
+    for name in icon_names:
+        pixbuf = load_icon_pixbuf(name, size)
+        if pixbuf is not None:
+            return pixbuf
+    return None
+
+
+def make_package_icon(
+    pkg: Package,
+    size: int = 48,
+    store: Optional[Store] = None,
+    source: Optional[str] = None,
+) -> Gtk.Widget:
+    """Return the real application icon from the active icon theme."""
+    names: List[str] = []
+    if store is not None:
+        try:
+            names = list(store.icon_names(pkg, source))
         except Exception:
-            pass
-    return TileIcon(pkg.first_glyph(), pkg.tint, size)
+            names = []
+    if not names:
+        if pkg.icon:
+            names.append(pkg.icon)
+        names.extend(GENERIC_PACKAGE_ICONS)
+    pixbuf = make_icon_pixbuf(names, size)
+    if pixbuf is not None:
+        image = Gtk.Image.new_from_pixbuf(pixbuf)
+        image.set_halign(Gtk.Align.CENTER)
+        image.set_valign(Gtk.Align.START)
+        return image
+    image = Gtk.Image.new_from_icon_name(
+        "package-x-generic", Gtk.IconSize.DIALOG
+    )
+    try:
+        image.set_pixel_size(size)
+    except Exception:
+        pass
+    image.set_halign(Gtk.Align.CENTER)
+    image.set_valign(Gtk.Align.START)
+    return image
 
 
 def make_stars_row(pkg: Package) -> Gtk.Widget:
-    row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
-    if pkg.rating > 0 or pkg.votes > 0:
+    row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=1)
+    count = star_rating(pkg.rating)
+    on_icon = pick_optional_icon_name(
+        "starred-symbolic", "starred", "emblem-favorite-symbolic"
+    )
+    off_icon = pick_optional_icon_name("non-starred-symbolic", "non-starred")
+    if on_icon and off_icon:
+        for index in range(5):
+            image = Gtk.Image.new_from_icon_name(
+                on_icon if index < count else off_icon, Gtk.IconSize.MENU
+            )
+            image.get_style_context().add_class(
+                "star-on" if index < count else "star-off"
+            )
+            image.set_valign(Gtk.Align.CENTER)
+            row.pack_start(image, False, False, 0)
+        if pkg.rating > 0 or pkg.votes > 0:
+            row.set_tooltip_text(
+                "Rated {:.1f} out of 5".format(pkg.rating)
+            )
+        else:
+            row.set_tooltip_text("Not rated yet")
+    else:
         stars = Gtk.Label()
         stars.set_markup(stars_markup(pkg.rating))
         stars.get_style_context().add_class("stars")
         row.pack_start(stars, False, False, 0)
+    if pkg.rating > 0 or pkg.votes > 0:
         votes = Gtk.Label(label=format_votes(pkg.votes))
         votes.get_style_context().add_class("votes")
         row.pack_start(votes, False, False, 0)
@@ -179,7 +288,9 @@ def make_stars_row(pkg: Package) -> Gtk.Widget:
 
 
 class PackageCard(Gtk.Button):
-    def __init__(self, window: "StoreWindow", pkg: Package):
+    def __init__(
+        self, window: "StoreWindow", pkg: Package, show_category: bool = True
+    ):
         super().__init__()
         self.window = window
         self.pkg = pkg
@@ -194,41 +305,44 @@ class PackageCard(Gtk.Button):
             )
         except Exception:
             pass
+        self.set_can_focus(True)
 
-        outer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        outer.set_size_request(168, 82)
-        icon = make_package_icon(pkg, 48)
+        outer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        outer.set_size_request(160, 82)
+        display_name = window.store.display_name(pkg)
+        icon = make_package_icon(pkg, 48, store=window.store)
         icon.set_valign(Gtk.Align.START)
         outer.pack_start(icon, False, False, 0)
 
         text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
         text.set_valign(Gtk.Align.START)
-        name = Gtk.Label(label=pkg.name)
+        name = Gtk.Label(label=display_name)
         name.set_xalign(0.0)
         name.set_ellipsize(Pango.EllipsizeMode.END)
-        name.set_max_width_chars(22)
+        name.set_max_width_chars(18)
         name.set_line_wrap(False)
         name.get_style_context().add_class("pkg-name")
         text.pack_start(name, False, False, 0)
 
-        category = pkg.category
-        if not category:
-            source = next(iter(pkg.sources), "")
-            category = "{} package".format(SOURCE_SHORT.get(source, "System"))
-        cat_label = Gtk.Label(label=category)
-        cat_label.set_xalign(0.0)
-        cat_label.set_ellipsize(Pango.EllipsizeMode.END)
-        cat_label.set_max_width_chars(24)
-        cat_label.set_line_wrap(False)
-        cat_label.get_style_context().add_class("pkg-cat")
-        text.pack_start(cat_label, False, False, 0)
+        if show_category or not pkg.category:
+            category = pkg.category
+            if not category:
+                source = next(iter(pkg.sources), "")
+                category = "{} package".format(SOURCE_SHORT.get(source, "System"))
+            cat_label = Gtk.Label(label=category)
+            cat_label.set_xalign(0.0)
+            cat_label.set_ellipsize(Pango.EllipsizeMode.END)
+            cat_label.set_max_width_chars(18)
+            cat_label.set_line_wrap(False)
+            cat_label.get_style_context().add_class("pkg-cat")
+            text.pack_start(cat_label, False, False, 0)
 
         summary = pkg.summary or pkg.description
         if summary:
             desc = Gtk.Label(label=summary)
             desc.set_xalign(0.0)
             desc.set_ellipsize(Pango.EllipsizeMode.END)
-            desc.set_max_width_chars(26)
+            desc.set_max_width_chars(20)
             desc.set_line_wrap(False)
             desc.get_style_context().add_class("pkg-desc")
             text.pack_start(desc, False, False, 0)
@@ -238,14 +352,28 @@ class PackageCard(Gtk.Button):
         price_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         installed = window.store.is_installed(pkg)
         if installed:
-            badge = Gtk.Label(label="Installed")
-            badge.set_xalign(0.0)
+            badge = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=3)
             badge.get_style_context().add_class("pkg-installed")
+            ok_icon = pick_optional_icon_name(
+                "emblem-ok-symbolic", "object-select-symbolic", "dialog-apply"
+            )
+            if ok_icon:
+                ok_image = Gtk.Image.new_from_icon_name(
+                    ok_icon, Gtk.IconSize.MENU
+                )
+                badge.pack_start(ok_image, False, False, 0)
+            badge_label = Gtk.Label(label="Installed")
+            badge.pack_start(badge_label, False, False, 0)
             price_row.pack_start(badge, False, False, 0)
-        price = Gtk.Label(label=pkg.price or "Free")
-        price.set_xalign(0.0)
-        price.get_style_context().add_class("pkg-price")
-        price_row.pack_start(price, False, False, 0)
+        if pkg.new:
+            new_badge = Gtk.Label(label="New")
+            new_badge.get_style_context().add_class("pkg-new")
+            price_row.pack_start(new_badge, False, False, 0)
+        if not installed:
+            price = Gtk.Label(label=pkg.price or "Free")
+            price.set_xalign(0.0)
+            price.get_style_context().add_class("pkg-price")
+            price_row.pack_start(price, False, False, 0)
         text.pack_start(price_row, False, False, 0)
 
         outer.pack_start(text, True, True, 0)
@@ -287,6 +415,8 @@ class StoreWindow(Gtk.ApplicationWindow):
         self._detail_source: Dict[str, str] = {}
         self._detail_messages: Dict[str, Tuple[str, str]] = {}
         self._setting_detail_source = False
+        self._setting_sort = False
+        self._sort_mode = "popular"
         self._installed_rows: List[Package] = []
         self.menu_handle = None
 
@@ -303,7 +433,9 @@ class StoreWindow(Gtk.ApplicationWindow):
         header = Gtk.HeaderBar()
         header.set_show_close_button(True)
         header.set_title("Unity Store")
+        header.set_subtitle("All Software")
         header.get_style_context().add_class("unity-headerbar")
+        self.header = header
         title_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         title_box.set_valign(Gtk.Align.CENTER)
         logo = load_pixbuf("unity-store.png", 18)
@@ -392,7 +524,8 @@ class StoreWindow(Gtk.ApplicationWindow):
             self.go_back,
         )
         self.btn_forward = self._nav_button(
-            ("go-forward-symbolic", "go-forward", "pan-end-symbolic"),
+            ("go-next-symbolic", "go-forward-symbolic", "go-forward",
+             "pan-end-symbolic"),
             "Forward (Alt+Right)",
             self.go_forward,
         )
@@ -445,7 +578,7 @@ class StoreWindow(Gtk.ApplicationWindow):
     def _build_sidebar(self):
         sidebar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         sidebar.get_style_context().add_class("sidebar")
-        sidebar.set_size_request(196, -1)
+        sidebar.set_size_request(188, -1)
 
         scrolled = Gtk.ScrolledWindow()
         scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
@@ -458,14 +591,33 @@ class StoreWindow(Gtk.ApplicationWindow):
         self._category_rows: Dict[str, Gtk.ListBoxRow] = {}
         for category in CATEGORIES:
             row = Gtk.ListBoxRow()
+            box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            box.set_margin_start(10)
+            box.set_margin_end(8)
+            box.set_margin_top(4)
+            box.set_margin_bottom(4)
+            icon_name = pick_optional_icon_name(
+                *CATEGORY_ICONS.get(category, ("applications-other",))
+            )
+            if icon_name:
+                image = Gtk.Image.new_from_icon_name(
+                    icon_name, Gtk.IconSize.MENU
+                )
+                image.get_style_context().add_class("sidebar-icon")
+                image.set_valign(Gtk.Align.CENTER)
+                box.pack_start(image, False, False, 0)
             label = Gtk.Label(label=category)
             label.set_xalign(0.0)
-            label.set_margin_start(13)
-            label.set_margin_end(8)
-            label.set_margin_top(4)
-            label.set_margin_bottom(4)
+            label.set_valign(Gtk.Align.CENTER)
             label.get_style_context().add_class("sidebar-item")
-            row.add(label)
+            box.pack_start(label, True, True, 0)
+            count = len(self.store.in_category(category))
+            if count:
+                count_label = Gtk.Label(label=str(count))
+                count_label.set_valign(Gtk.Align.CENTER)
+                count_label.get_style_context().add_class("sidebar-count")
+                box.pack_end(count_label, False, False, 0)
+            row.add(box)
             row.category = category
             self.category_list.add(row)
             self._category_rows[category] = row
@@ -566,6 +718,21 @@ class StoreWindow(Gtk.ApplicationWindow):
 
     def _sync_chrome(self):
         mode = self.view[0]
+        subtitle = {
+            "all": "All Software",
+            "section": str(self.view[1]).replace("-", " ").title()
+            if mode == "section" else "",
+            "category": str(self.view[1]) if mode == "category" else "",
+            "search": "Search: {}".format(self.view[1])
+            if mode == "search" else "",
+            "installed": "Installed Software",
+            "history": "History",
+            "details": self.view[1].name if mode == "details" else "",
+        }.get(mode, "All Software")
+        try:
+            self.header.set_subtitle(subtitle)
+        except Exception:
+            pass
         all_active = mode in ("all", "section", "category", "search", "details")
         for button, active in (
             (self.btn_all, all_active),
@@ -694,8 +861,8 @@ class StoreWindow(Gtk.ApplicationWindow):
 
     def _view_box(self, spacing: int = 8):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=spacing)
-        box.set_margin_start(10)
-        box.set_margin_end(10)
+        box.set_margin_start(8)
+        box.set_margin_end(8)
         box.set_margin_top(8)
         box.set_margin_bottom(10)
         return box
@@ -709,16 +876,71 @@ class StoreWindow(Gtk.ApplicationWindow):
         title.set_valign(Gtk.Align.CENTER)
         title.get_style_context().add_class("hero-title")
         banner.pack_start(title, True, True, 0)
-        sub = Gtk.Label(
-            label="Software for everyone · the classic software center feeling"
-        )
+        count = len(self.store.catalog)
+        if count:
+            sources = " · ".join(
+                SOURCE_SHORT.get(s, s) for s in self.store.available_sources
+            )
+            subtitle = "Software for everyone · {} app{} · {}".format(
+                count, "" if count == 1 else "s", sources
+            )
+        else:
+            subtitle = (
+                "Software for everyone · the classic software center feeling"
+            )
+        sub = Gtk.Label(label=subtitle)
         sub.set_halign(Gtk.Align.CENTER)
         sub.set_valign(Gtk.Align.START)
         sub.get_style_context().add_class("hero-sub")
         banner.pack_start(sub, False, False, 0)
         return banner
 
-    def _section_header(self, title: str, more_view: Optional[Tuple[str, Any]] = None):
+    def _sort_packages(self, items: List[Package]) -> List[Package]:
+        if self._sort_mode == "name":
+            return sorted(items, key=lambda p: (p.name.lower(), p.slug))
+        if self._sort_mode == "rating":
+            return sorted(
+                items, key=lambda p: (-p.rating, -p.votes, p.name.lower())
+            )
+        return sorted(
+            items, key=lambda p: (-p.votes, -p.rating, p.name.lower())
+        )
+
+    def _sort_combo(self) -> Gtk.ComboBoxText:
+        combo = Gtk.ComboBoxText()
+        self._setting_sort = True
+        try:
+            for key, label in (
+                ("popular", "Most popular"),
+                ("rating", "Top rated"),
+                ("name", "Name A–Z"),
+            ):
+                combo.append(key, label)
+            combo.set_active_id(self._sort_mode)
+        finally:
+            self._setting_sort = False
+        combo.set_tooltip_text("Sort this list")
+        combo.set_valign(Gtk.Align.CENTER)
+        combo.get_style_context().add_class("sort-combo")
+        combo.connect("changed", self._on_sort_changed)
+        return combo
+
+    def _on_sort_changed(self, combo):
+        if self._setting_sort:
+            return
+        mode = combo.get_active_id()
+        if mode and mode != self._sort_mode:
+            self._sort_mode = mode
+            self.render_current()
+
+    def _section_header(
+        self,
+        title: str,
+        more_view: Optional[Tuple[str, Any]] = None,
+        count: Optional[int] = None,
+        total: Optional[int] = None,
+        sortable: bool = False,
+    ):
         header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         header.get_style_context().add_class("section-header")
         header.set_margin_start(10)
@@ -729,6 +951,16 @@ class StoreWindow(Gtk.ApplicationWindow):
         label.set_xalign(0.0)
         label.get_style_context().add_class("section-title")
         header.pack_start(label, True, True, 0)
+        shown = total if total is not None else count
+        if shown:
+            count_label = Gtk.Label(
+                label="{} app{}".format(shown, "" if shown == 1 else "s")
+            )
+            count_label.set_valign(Gtk.Align.CENTER)
+            count_label.get_style_context().add_class("section-count")
+            header.pack_end(count_label, False, False, 0)
+        if sortable:
+            header.pack_end(self._sort_combo(), False, False, 0)
         if more_view is not None:
             more = Gtk.Button(label="More")
             more.set_relief(Gtk.ReliefStyle.NONE)
@@ -749,10 +981,22 @@ class StoreWindow(Gtk.ApplicationWindow):
         more_view: Optional[Tuple[str, Any]] = None,
         columns: int = 4,
         empty_text: str = "No packages to show here.",
+        show_categories: bool = True,
+        total: Optional[int] = None,
+        sortable: bool = False,
     ):
         panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         panel.get_style_context().add_class("section-panel")
-        panel.pack_start(self._section_header(title, more_view), False, False, 0)
+        panel.pack_start(
+            self._section_header(
+                title,
+                more_view,
+                count=len(items) if items else None,
+                total=total,
+                sortable=sortable,
+            ),
+            False, False, 0,
+        )
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         body.set_margin_start(8)
         body.set_margin_end(8)
@@ -770,7 +1014,9 @@ class StoreWindow(Gtk.ApplicationWindow):
             grid.set_column_spacing(2)
             grid.set_row_spacing(2)
             for index, pkg in enumerate(items):
-                card = PackageCard(self, pkg)
+                card = PackageCard(
+                    self, pkg, show_category=show_categories
+                )
                 card.set_hexpand(True)
                 grid.attach(card, index % columns, index // columns, 1, 1)
             body.pack_start(grid, False, False, 0)
@@ -780,7 +1026,18 @@ class StoreWindow(Gtk.ApplicationWindow):
     def _make_recommendations_panel(self):
         panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         panel.get_style_context().add_class("section-panel")
-        panel.pack_start(self._section_header("Recommended For You"), False, False, 0)
+        enabled_now = self.store.state.recommendations_enabled
+        rec_total = len(self.store.recommended()) if enabled_now else 0
+        panel.pack_start(
+            self._section_header(
+                "Recommended For You",
+                more_view=("section", "recommended")
+                if rec_total
+                else None,
+                total=rec_total or None,
+            ),
+            False, False, 0,
+        )
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         body.set_margin_start(12)
         body.set_margin_end(12)
@@ -906,12 +1163,14 @@ class StoreWindow(Gtk.ApplicationWindow):
             box.pack_start(panel, False, False, 0)
             self._set_count(0)
         else:
-            whats_new = self.store.whats_new()[:12]
+            whats_new_all = self.store.whats_new()
+            whats_new = whats_new_all[:12]
             box.pack_start(
                 self._section_panel(
                     "What's New",
                     whats_new,
                     more_view=("section", "whats-new"),
+                    total=len(whats_new_all),
                 ),
                 False, False, 0,
             )
@@ -922,6 +1181,7 @@ class StoreWindow(Gtk.ApplicationWindow):
                     "Top Rated",
                     top,
                     more_view=("section", "top-rated"),
+                    total=len(self.store.catalog),
                 ),
                 False, False, 0,
             )
@@ -944,8 +1204,15 @@ class StoreWindow(Gtk.ApplicationWindow):
         else:
             title = "All Software"
             items = self.store.catalog
+        if section != "top-rated":
+            items = self._sort_packages(items)
         box.pack_start(
-            self._section_panel(title, items, empty_text="Nothing here yet."),
+            self._section_panel(
+                title,
+                items,
+                empty_text="Nothing here yet.",
+                sortable=True,
+            ),
             False, False, 0,
         )
         self._set_count(len(items))
@@ -955,7 +1222,7 @@ class StoreWindow(Gtk.ApplicationWindow):
     def render_category(self, category: str):
         self._clear_content()
         box = self._view_box()
-        items = self.store.in_category(category)
+        items = self._sort_packages(self.store.in_category(category))
         box.pack_start(
             self._section_panel(
                 category,
@@ -964,6 +1231,8 @@ class StoreWindow(Gtk.ApplicationWindow):
                     "No packages in this category are available from your "
                     "current sources."
                 ),
+                show_categories=False,
+                sortable=True,
             ),
             False, False, 0,
         )
@@ -1005,6 +1274,29 @@ class StoreWindow(Gtk.ApplicationWindow):
             searching.get_style_context().add_class("searching-label")
             header_row.pack_start(searching, False, False, 0)
         box.pack_start(header_row, False, False, 0)
+        errors = self._external_errors.get(query) or []
+        if errors and not pending:
+            failed = sorted(
+                SOURCE_SHORT.get(src, src) for src, _msg in errors if src
+            )
+            if failed:
+                warn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+                warn_icon_name = pick_optional_icon_name(
+                    "dialog-warning-symbolic", "dialog-warning"
+                )
+                if warn_icon_name:
+                    warn_icon = Gtk.Image.new_from_icon_name(
+                        warn_icon_name, Gtk.IconSize.MENU
+                    )
+                    warn_icon.get_style_context().add_class("search-warning")
+                    warn_row.pack_start(warn_icon, False, False, 0)
+                warn_label = Gtk.Label(
+                    label="No answer from: {}".format(", ".join(failed))
+                )
+                warn_label.set_xalign(0.0)
+                warn_label.get_style_context().add_class("searching-label")
+                warn_row.pack_start(warn_label, False, False, 0)
+                box.pack_start(warn_row, False, False, 0)
         if merged:
             box.pack_start(
                 self._section_panel("Search results", merged),
@@ -1073,9 +1365,27 @@ class StoreWindow(Gtk.ApplicationWindow):
         panel.set_margin_end(10)
         panel.set_margin_bottom(10)
 
-        model = Gtk.ListStore(str, str, str, str)
+        filter_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        filter_row.set_margin_start(10)
+        filter_row.set_margin_end(10)
+        filter_row.set_margin_bottom(6)
+        filter_icon = pick_optional_icon_name(
+            "edit-find-symbolic", "system-search-symbolic", "edit-find"
+        )
+        if filter_icon:
+            image = Gtk.Image.new_from_icon_name(filter_icon, Gtk.IconSize.MENU)
+            image.set_valign(Gtk.Align.CENTER)
+            filter_row.pack_start(image, False, False, 0)
+        self.installed_filter = Gtk.SearchEntry()
+        self.installed_filter.set_placeholder_text("Filter installed packages")
+        self.installed_filter.set_hexpand(True)
+        self.installed_filter.connect("changed", self._on_installed_filter_changed)
+        filter_row.pack_start(self.installed_filter, True, True, 0)
+        view.pack_start(filter_row, False, False, 0)
+
+        model = Gtk.ListStore(GdkPixbuf.Pixbuf, str, str, str, str, str)
         self._installed_rows = []
-        rows: List[Tuple[str, str, str, str, Package]] = []
+        rows: List[Tuple[str, GdkPixbuf.Pixbuf, str, str, str, str, Package]] = []
         for source in self.store.available_sources:
             for record in self.store.installed_records.get(source, []):
                 pkg = self.store.find_catalog_package(
@@ -1095,28 +1405,56 @@ class StoreWindow(Gtk.ApplicationWindow):
                         sources={source: record.package_id},
                         external=True,
                     )
-                summary = pkg.summary or record.summary
+                display_name = self.store.display_name(pkg, source)
+                summary = record.summary or self.store.display_comment(pkg, source)
+                pixbuf = make_icon_pixbuf(
+                    self.store.icon_names(pkg, source), 24
+                )
                 rows.append(
                     (
-                        pkg.name.lower(),
-                        pkg.name,
+                        display_name.lower(),
+                        pixbuf,
+                        display_name,
                         record.version or pkg.version or "",
                         SOURCE_SHORT.get(source, source),
                         summary,
                         pkg,
                     )
                 )
-        rows.sort(key=lambda item: (item[0], item[3]))
-        for _sort, name, version, source_label, summary, pkg in rows:
-            model.append([name, version, source_label, summary or ""])
+        rows.sort(key=lambda item: (item[0], item[4]))
+        for _sort, pixbuf, name, version, source_label, summary, pkg in rows:
+            model.append([pixbuf, name, version, source_label, summary or "", name])
             self._installed_rows.append(pkg)
 
-        tree = Gtk.TreeView(model=model)
+        def visible(model_row, treeiter, _data):
+            entry = getattr(self, "installed_filter", None)
+            query = (entry.get_text() or "").strip().lower() if entry else ""
+            if not query:
+                return True
+            parts = []
+            for col in (1, 2, 3, 4):
+                value = model_row.get_value(treeiter, col)
+                parts.append(str(value or ""))
+            text = " ".join(parts).lower()
+            return all(term in text for term in query.split())
+
+        filtered = model.filter_new()
+        filtered.set_visible_func(visible)
+        self._installed_filter_model = filtered
+        self._installed_total = len(rows)
+
+        tree = Gtk.TreeView(model=filtered)
         tree.set_headers_visible(True)
         tree.set_enable_search(True)
-        tree.set_search_column(0)
+        tree.set_search_column(1)
         tree.get_style_context().add_class("installed-tree")
         tree.set_activate_on_single_click(False)
+
+        icon_renderer = Gtk.CellRendererPixbuf()
+        icon_column = Gtk.TreeViewColumn("", icon_renderer, pixbuf=0)
+        icon_column.set_resizable(False)
+        icon_column.set_min_width(28)
+        tree.append_column(icon_column)
 
         def add_column(title, index, expand=False, width=-1):
             renderer = Gtk.CellRendererText()
@@ -1129,10 +1467,10 @@ class StoreWindow(Gtk.ApplicationWindow):
                 column.set_min_width(width)
             tree.append_column(column)
 
-        add_column("Name", 0, expand=True, width=190)
-        add_column("Version", 1, width=130)
-        add_column("Source", 2, width=90)
-        add_column("Summary", 3, expand=True, width=240)
+        add_column("Name", 1, expand=True, width=190)
+        add_column("Version", 2, width=130)
+        add_column("Source", 3, width=90)
+        add_column("Summary", 4, expand=True, width=240)
         tree.connect("row-activated", self._on_installed_row_activated)
 
         scrolled = Gtk.ScrolledWindow()
@@ -1159,7 +1497,32 @@ class StoreWindow(Gtk.ApplicationWindow):
         self.content_area.pack_start(view, True, True, 0)
         self.content_area.show_all()
 
+    def _on_installed_filter_changed(self, _entry):
+        filtered = getattr(self, "_installed_filter_model", None)
+        if filtered is None:
+            return
+        filtered.refilter()
+        total = getattr(self, "_installed_total", 0)
+        try:
+            shown = filtered.iter_n_children(None)
+        except Exception:
+            shown = total
+        if shown == total:
+            self._set_count(total)
+        else:
+            self.status_count.set_text(
+                "{} of {} items".format(shown, total)
+            )
+
     def _on_installed_row_activated(self, _tree, path, _column):
+        filtered = getattr(self, "_installed_filter_model", None)
+        if filtered is not None:
+            try:
+                child = filtered.convert_path_to_child_path(path)
+                if child is not None:
+                    path = child
+            except Exception:
+                pass
         indexes = path.get_indices()
         if not indexes:
             return
@@ -1180,7 +1543,11 @@ class StoreWindow(Gtk.ApplicationWindow):
         title.get_style_context().add_class("section-title")
         header.pack_start(title, False, False, 0)
         entries = self.store.state.history()
-        count = Gtk.Label(label="{} entries".format(len(entries)))
+        count = Gtk.Label(
+            label="{} {}".format(
+                len(entries), "entry" if len(entries) == 1 else "entries"
+            )
+        )
         count.get_style_context().add_class("meta-label")
         header.pack_start(count, False, False, 0)
         view.pack_start(header, False, False, 0)
@@ -1191,16 +1558,23 @@ class StoreWindow(Gtk.ApplicationWindow):
         panel.set_margin_end(10)
         panel.set_margin_bottom(10)
 
-        model = Gtk.ListStore(str, str, str, str, str, str)
+        model = Gtk.ListStore(str, str, str, str, str, str, str)
         action_labels = {
             "install": "Installed",
             "remove": "Removed",
             "install-file": "Installed file",
         }
+        ok_icon = pick_optional_icon_name(
+            "emblem-ok-symbolic", "object-select-symbolic", "dialog-apply"
+        ) or ""
+        error_icon = pick_optional_icon_name(
+            "dialog-error-symbolic", "dialog-error"
+        ) or ""
         for entry in entries:
             when = str(entry.get("time", "")).replace("T", " ")[:16]
             action = action_labels.get(entry.get("action", ""), entry.get("action", ""))
-            status = "OK" if entry.get("status") == "ok" else "Failed"
+            ok = entry.get("status") == "ok"
+            status = "OK" if ok else "Failed"
             source = SOURCE_SHORT.get(entry.get("source", ""), entry.get("source", ""))
             model.append(
                 [
@@ -1210,6 +1584,7 @@ class StoreWindow(Gtk.ApplicationWindow):
                     source,
                     status,
                     str(entry.get("detail", "")),
+                    ok_icon if ok else error_icon,
                 ]
             )
         tree = Gtk.TreeView(model=model)
@@ -1232,6 +1607,12 @@ class StoreWindow(Gtk.ApplicationWindow):
         add_column("Action", 1, width=100)
         add_column("Package", 2, expand=True, width=170)
         add_column("Source", 3, width=80)
+        status_icon_renderer = Gtk.CellRendererPixbuf()
+        status_icon_column = Gtk.TreeViewColumn(
+            "", status_icon_renderer, icon_name=6
+        )
+        status_icon_column.set_min_width(24)
+        tree.append_column(status_icon_column)
         add_column("Status", 4, width=66)
         add_column("Details", 5, expand=True, width=180)
 
@@ -1267,7 +1648,14 @@ class StoreWindow(Gtk.ApplicationWindow):
         box = self._view_box(spacing=8)
 
         back_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
-        back = Gtk.Button(label="← Back")
+        back = Gtk.Button(label="Back")
+        back.set_image(
+            make_icon_image(
+                "go-previous-symbolic", "go-previous", "pan-start-symbolic",
+                size=Gtk.IconSize.BUTTON,
+            )
+        )
+        back.set_always_show_image(True)
         back.set_relief(Gtk.ReliefStyle.NONE)
         back.get_style_context().add_class("link-button")
         back.set_sensitive(bool(self.back_stack))
@@ -1287,31 +1675,33 @@ class StoreWindow(Gtk.ApplicationWindow):
         inner.set_margin_bottom(16)
         panel.pack_start(inner, True, True, 0)
 
+        selected = self._detail_source.get(pkg.slug)
+        if selected not in pkg.sources:
+            selected = self.store.preferred_source(pkg)
+            self._detail_source[pkg.slug] = selected
+        installed = self.store.installed_record(pkg, selected)
+        display_name = self.store.display_name(pkg, selected)
+
         header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=16)
-        icon = make_package_icon(pkg, 88)
+        icon = make_package_icon(pkg, 96, store=self.store, source=selected)
         icon.set_valign(Gtk.Align.START)
         header.pack_start(icon, False, False, 0)
         head_text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
-        title = Gtk.Label(label=pkg.name)
+        title = Gtk.Label(label=display_name)
         title.set_xalign(0.0)
         title.set_line_wrap(True)
         title.set_max_width_chars(52)
         title.get_style_context().add_class("detail-title")
         head_text.pack_start(title, False, False, 0)
-        if pkg.summary:
-            summary = Gtk.Label(label=pkg.summary)
+        summary_text = self.store.display_comment(pkg, selected) or pkg.summary
+        if summary_text:
+            summary = Gtk.Label(label=summary_text)
             summary.set_xalign(0.0)
             summary.set_line_wrap(True)
             summary.set_max_width_chars(70)
             summary.get_style_context().add_class("detail-summary")
             head_text.pack_start(summary, False, False, 0)
         head_text.pack_start(make_stars_row(pkg), False, False, 0)
-
-        selected = self._detail_source.get(pkg.slug)
-        if selected not in pkg.sources:
-            selected = self.store.preferred_source(pkg)
-            self._detail_source[pkg.slug] = selected
-        installed = self.store.installed_record(pkg, selected)
 
         tag_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         if pkg.category:
@@ -1321,6 +1711,10 @@ class StoreWindow(Gtk.ApplicationWindow):
         source_badge = Gtk.Label(label=SOURCE_SHORT.get(selected, selected))
         source_badge.get_style_context().add_class("source-badge")
         tag_row.pack_start(source_badge, False, False, 0)
+        if pkg.new:
+            new_badge = Gtk.Label(label="New")
+            new_badge.get_style_context().add_class("pkg-new")
+            tag_row.pack_start(new_badge, False, False, 0)
         if installed is not None:
             installed_badge = Gtk.Label(
                 label="Installed"
@@ -1378,6 +1772,13 @@ class StoreWindow(Gtk.ApplicationWindow):
         if installed is not None:
             launch_argv = self.store.launch_argv(pkg, selected)
             open_btn = Gtk.Button(label="Open")
+            open_btn.set_image(
+                make_icon_image(
+                    "media-playback-start-symbolic", "media-playback-start",
+                    "system-run-symbolic", size=Gtk.IconSize.BUTTON,
+                )
+            )
+            open_btn.set_always_show_image(True)
             open_btn.get_style_context().add_class("suggested-action")
             open_btn.get_style_context().add_class("action-button")
             open_btn.set_sensitive(not busy and bool(launch_argv))
@@ -1388,6 +1789,13 @@ class StoreWindow(Gtk.ApplicationWindow):
             )
             actions.pack_start(open_btn, False, False, 0)
             remove_btn = Gtk.Button(label="Remove")
+            remove_btn.set_image(
+                make_icon_image(
+                    "user-trash-symbolic", "edit-delete-symbolic", "edit-delete",
+                    size=Gtk.IconSize.BUTTON,
+                )
+            )
+            remove_btn.set_always_show_image(True)
             remove_btn.get_style_context().add_class("destructive-action")
             remove_btn.get_style_context().add_class("action-button")
             remove_btn.set_sensitive(not busy)
@@ -1397,6 +1805,14 @@ class StoreWindow(Gtk.ApplicationWindow):
             actions.pack_start(remove_btn, False, False, 0)
         else:
             install_btn = Gtk.Button(label="Install")
+            install_btn.set_image(
+                make_icon_image(
+                    "list-add-symbolic", "system-software-install-symbolic",
+                    "system-software-install", "list-add",
+                    size=Gtk.IconSize.BUTTON,
+                )
+            )
+            install_btn.set_always_show_image(True)
             install_btn.get_style_context().add_class("suggested-action")
             install_btn.get_style_context().add_class("action-button")
             install_btn.set_sensitive(
@@ -1476,11 +1892,50 @@ class StoreWindow(Gtk.ApplicationWindow):
         ]
         if other_sources:
             add_meta(3, "Also available from", ", ".join(other_sources))
-        if pkg.homepage:
-            add_meta(4, "Homepage", pkg.homepage)
+        if pkg.size:
+            add_meta(
+                4,
+                "Download size",
+                pkg.size,
+            )
         inner.pack_start(meta, False, False, 0)
+        if pkg.homepage:
+            link_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+            link_key = Gtk.Label(label="Homepage")
+            link_key.set_xalign(0.0)
+            link_key.set_valign(Gtk.Align.START)
+            link_key.get_style_context().add_class("meta-key")
+            link_row.pack_start(link_key, False, False, 0)
+            try:
+                link = Gtk.LinkButton(uri=pkg.homepage, label=pkg.homepage)
+                link.set_relief(Gtk.ReliefStyle.NONE)
+                link.set_halign(Gtk.Align.START)
+                link.get_style_context().add_class("homepage-link")
+                link_row.pack_start(link, False, False, 0)
+            except Exception:
+                value = Gtk.Label(label=pkg.homepage)
+                value.set_xalign(0.0)
+                value.get_style_context().add_class("meta-value")
+                link_row.pack_start(value, False, False, 0)
+            inner.pack_start(link_row, False, False, 0)
 
         box.pack_start(panel, False, False, 0)
+        if pkg.category:
+            related = [
+                item
+                for item in self.store.in_category(pkg.category)
+                if item.slug != pkg.slug
+            ][:8]
+            if related:
+                box.pack_start(
+                    self._section_panel(
+                        "More in " + pkg.category,
+                        related,
+                        more_view=("category", pkg.category),
+                        show_categories=False,
+                    ),
+                    False, False, 0,
+                )
         self._set_count(1)
         self.content_area.pack_start(self._scrolled(box), True, True, 0)
         self.content_area.show_all()
@@ -1833,6 +2288,7 @@ class UnityStoreApp(Gtk.Application):
         Gtk.Application.do_startup(self)
         GLib.set_prgname(PROGRAM_NAME)
         GLib.set_application_name("Unity Store")
+        install_icon_search_paths()
         self._load_css()
         self._install_actions()
         # Follow live GTK theme and icon theme changes from the desktop.
@@ -1847,6 +2303,7 @@ class UnityStoreApp(Gtk.Application):
             pass
 
     def _on_gtk_theme_changed(self, *_args):
+        clear_icon_caches()
         if self.window is not None and self.window._busy_slug is None:
             self.window.render_current()
 
@@ -1912,6 +2369,10 @@ class UnityStoreApp(Gtk.Application):
 
     def do_activate(self):
         if self.window is None:
+            # Attach the GMenu menubar before the window is shown so the
+            # appmenu-gtk module can export it as soon as the window maps.
+            if not self.force_menu_button and is_unity_desktop():
+                set_app_menubar(self, MENU_SPEC)
             self.window = StoreWindow(self)
             self.window.connect("destroy", self._on_window_destroy)
             self.window.show_all()
