@@ -1,10 +1,10 @@
 .PHONY: run sources test install clean icon
 
 icon:
-	magick unity-store.webp -resize 512x512 -strip PNG32:assets/unity-store.png
-	magick unity-store.webp -resize 256x256 -strip PNG32:assets/unity-store-256.png
-	magick unity-store.webp -resize 128x128 -strip PNG32:assets/unity-store-128.png
-	magick unity-store.webp -resize 48x48 -strip PNG32:assets/unity-store-48.png
+	magick unity-store.png -resize 512x512 -strip PNG32:assets/unity-store.png
+	magick unity-store.png -resize 256x256 -strip PNG32:assets/unity-store-256.png
+	magick unity-store.png -resize 128x128 -strip PNG32:assets/unity-store-128.png
+	magick unity-store.png -resize 48x48 -strip PNG32:assets/unity-store-48.png
 
 run:
 	./unity-store

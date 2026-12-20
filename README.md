@@ -97,7 +97,7 @@ Built for Ubuntu Unity and GTK 3 desktops:
 
 ## Logo
 
-The app icon comes from `unity-store.webp` (3840x3840 lossless WebP).
+The app icon comes from `unity-store.png` (1024x1024 PNG).
 `make icon` converts it to PNG:
 
 - `assets/unity-store.png` (512x512, window and About logo)
@@ -205,8 +205,8 @@ unity_store/
   store.py                   catalog views, search, install/remove/launch logic
 assets/
   style.css                  theme-aware GTK 3 stylesheet
-  unity-store*.png           logo converted from unity-store.webp
-unity-store.webp             original logo source
+  unity-store*.png           logo converted from unity-store.png
+unity-store.png              original logo source
 unity-store.desktop          desktop entry (package files supported)
 install.sh                   per-user installer
 tests/                       unit tests

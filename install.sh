@@ -30,7 +30,7 @@ EOF
 chmod +x "$BIN_DIR/unity-store"
 
 # Desktop entry with the absolute launcher path, plus the PNG icons
-# converted from unity-store.webp.
+# converted from unity-store.png.
 cp "$SCRIPT_DIR/assets/unity-store-256.png" "$ICON_ROOT/256x256/apps/unity-store.png"
 cp "$SCRIPT_DIR/assets/unity-store-128.png" "$ICON_ROOT/128x128/apps/unity-store.png"
 cp "$SCRIPT_DIR/assets/unity-store-48.png" "$ICON_ROOT/48x48/apps/unity-store.png"
